@@ -194,6 +194,10 @@ Note the distinction between the *training* crawlers (GPTBot, ClaudeBot, Google-
 
 - 36 bots, 429 isolation retests, Cloudflare challenge and captcha detection.
 
+## Author
+
+Built by [Ljubica Popović](https://www.linkedin.com/in/ljubica-popovic-lp/). If you run this against something and find an interesting block, I'd like to hear about it. Issues and pull requests welcome.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
