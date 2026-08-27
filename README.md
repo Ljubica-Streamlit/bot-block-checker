@@ -33,6 +33,14 @@ curl -sO https://raw.githubusercontent.com/Ljubica-Streamlit/bot-block-checker/m
 
 No dependencies beyond `curl`, `grep`, `sed` and `awk`, all present by default on macOS, Linux, and Google Cloud Shell. Works under both `bash` and `zsh`, and is compatible with the bash 3.2 that ships with macOS (no associative arrays, no GNU-only flags).
 
+### Windows
+
+This is a bash script, so **PowerShell and Command Prompt cannot run it.** PowerShell will fail on `&&` (unsupported before PowerShell 7), its `curl` is an alias for `Invoke-WebRequest` rather than real curl, and Windows has no `bash` or `chmod`. Pick one of these instead:
+
+- **Google Cloud Shell.** Nothing to install. Open [shell.cloud.google.com](https://shell.cloud.google.com), sign in, and paste the two commands unchanged. Easiest option, and you get a datacenter IP for free (see the next section).
+- **Git Bash.** If Git for Windows is installed, hit Start and open Git Bash. It's a real bash shell with curl bundled, so both commands run as written. Available from [git-scm.com](https://git-scm.com/download/win).
+- **WSL.** Run `wsl --install` in an Administrator PowerShell, reboot, then open Ubuntu and run the commands there.
+
 A full run takes about 45 seconds. If any bot returns `429`, add 15 seconds per retested bot.
 
 To save the output instead of losing it in scrollback:
@@ -169,6 +177,8 @@ Note the distinction between the *training* crawlers (GPTBot, ClaudeBot, Google-
 **`Permission denied`.** You skipped `chmod +x bot-block-checker.sh`.
 
 **`No such file or directory` in Cloud Shell.** Cloud Shell is a separate machine. Run the `curl -sO` download command there first.
+
+**`The token '&&' is not a valid statement separator`,** or **`'./bot-block-checker.sh' is not recognized`.** You're in PowerShell. See the Windows section above.
 
 ## Version history
 
