@@ -69,10 +69,20 @@ Then compare:
 |---|---|---|
 | ✅ Bot passes | ✅ Bot passes | Not blocked. |
 | ❌ Bot blocked | ❌ Bot blocked | **UA-based block.** A rule targets that bot by name. This is deliberate and is what you'd change in your WAF. |
-| ✅ Bot passes | ❌ Bot blocked | **IP-based block.** The datacenter range is blocked, not the bot. Real crawlers hit this too, since Googlebot and GPTBot both crawl from datacenter IPs. |
+| ✅ Bot passes | ❌ Bot blocked | **The datacenter IP is treated differently.** Ambiguous on its own. See below. |
 | ❌ Bot blocked | ✅ Bot passes | **Usually about your connection, not the site's bot policy.** See [False positives](#false-positives) below. |
 
-The row that should worry you most is **✅ local / ❌ cloud**, because it's invisible from your desk and it's exactly what the real crawler experiences.
+The clearest finding is **❌ local / ❌ cloud**. Two unrelated IPs, the same User-Agent, the same block, points at a rule targeting that bot by name rather than at IP reputation. That's the row to investigate first.
+
+### What the Cloud Shell run can and can't tell you
+
+Cloud Shell is a **control**, not a crawler simulation. Its job is to change the IP while holding the User-Agent constant, so you can separate "blocked because of my User-Agent" from "blocked because of my IP." That is all it does, and it's worth being clear about the limit.
+
+**Real crawlers do not come from generic cloud ranges.** Googlebot crawls from [Google's own published IP ranges](https://developers.google.com/search/docs/crawling-indexing/verifying-googlebot), not from Google Cloud customer ranges like Cloud Shell's. OpenAI publishes ranges for GPTBot and its other agents, and several other operators do the same. CDNs commonly allowlist those specific ranges through verified-bot features while blocking generic VPS and datacenter traffic outright.
+
+So a site can block Cloud Shell and still serve real Googlebot without any problem, and that is a normal, defensible configuration rather than a misconfiguration.
+
+That makes **✅ local / ❌ cloud** genuinely ambiguous. It tells you the site treats datacenter traffic differently. Whether that reaches real crawlers depends on whether the site allowlists verified bots, which this script cannot see. It's worth checking against your server logs or Search Console, but on its own it is not evidence that crawlers are blocked.
 
 ## Reading the output
 
