@@ -1,10 +1,16 @@
 #!/bin/bash
-# Bot Block Checker v3.3 — CDN & Server-Level Bot Detection
+# Bot Block Checker v3.4 — CDN & Server-Level Bot Detection
 # Usage: ./bot-block-checker.sh https://www.example.com/
 #
 # Tests whether a site blocks search engine crawlers and AI bots at the
-# CDN / server level by requesting the same URL with 36 different
-# User-Agent strings and comparing each response to a real Chrome request.
+# CDN / server level by requesting the same URL with one User-Agent string
+# per bot and comparing each response to a real Chrome request.
+#
+# A bot only gets a row if its operator publishes a User-Agent string.
+# robots.txt control tokens (Google-Extended, Applebot-Extended,
+# Googlebot-News) never issue an HTTP request, so sending them as a
+# User-Agent would test nothing — they live in ROBOTS_ONLY and are
+# checked in stage 1 instead.
 #
 # Compatible with bash 3.2+ (macOS system bash) and Linux. No associative
 # arrays, no GNU-only flags.
@@ -19,50 +25,94 @@ trap 'rm -rf "$TMPDIR"' EXIT
 ACCEPT_HDR="text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
 ACCEPT_LANG="en-US,en;q=0.9"
 
+# With -L, curl writes EVERY redirect hop's headers into the header file.
+# Attributing a hop's headers to the page that was finally served is wrong,
+# so anything reading response headers goes through this.
+final_headers() {
+  tr -d '\r' < "$1" | awk '/^HTTP\//{buf=""} {buf = buf $0 "\n"} END{printf "%s", buf}'
+}
+
+# Chrome baseline. Held constant so local-vs-cloud runs differ only by IP.
+# Chrome freezes the minor version at 0.0.0 — bumping = editing one number.
+# Last updated: 2026-09 (Chrome 152). Override with BBC_CHROME_UA=...
+CHROME_UA="${BBC_CHROME_UA:-Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36}"
+
+# robots.txt control tokens. These never issue an HTTP request and never
+# appear in access logs, so they are checked in stage 1 and never sent as
+# a User-Agent. They still control real crawler behaviour.
+ROBOTS_ONLY=(
+"Google-Extended|controls Gemini / Vertex AI training"
+"Applebot-Extended|controls Apple Intelligence training"
+"Googlebot-News|crawls using standard Googlebot UA strings"
+)
+
+# Bots requested in stage 3. Strings verified against operator docs
+# 2026-09; Google's Chrome/W.X.Y.Z placeholder substituted with 152.
 BOTS=(
-"Chrome Desktop|Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-"Googlebot Desktop|Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
-"Googlebot Mobile|Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.199 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+# ── Control ──────────────────────────────────────────────────────────
+"Chrome Desktop|$CHROME_UA"
+
+# ── Search engines ───────────────────────────────────────────────────
+"Googlebot Desktop|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1; +http://www.google.com/bot.html) Chrome/152.0.0.0 Safari/537.36"
+"Googlebot Mobile|Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
 "Googlebot-Image|Googlebot-Image/1.0"
-"Google-Extended|Mozilla/5.0 (compatible; Google-Extended; +http://www.google.com/bot.html)"
+"Googlebot-Video|Googlebot-Video/1.0"
 "Google-InspectionTool|Mozilla/5.0 (compatible; Google-InspectionTool/1.0)"
-"GoogleOther|Mozilla/5.0 (compatible; GoogleOther; +http://www.google.com/bot.html)"
-"Google-CloudVertexBot|Mozilla/5.0 (compatible; Google-CloudVertexBot/1.0; +http://www.google.com/bot.html)"
-"GoogleAgent-Mariner|Mozilla/5.0 (compatible; GoogleAgent-Mariner/1.0; +http://www.google.com/bot.html)"
+"GoogleOther|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GoogleOther) Chrome/152.0.0.0 Safari/537.36"
+"GoogleOther-Image|GoogleOther-Image/1.0"
 "Bingbot|Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)"
 "Applebot|Mozilla/5.0 (Macintosh; Intel Mac OS X 10_10_1) AppleWebKit/600.2.5 (KHTML, like Gecko) Version/8.0.2 Safari/600.2.5 (Applebot/0.1; +http://www.apple.com/go/applebot)"
-"Applebot-Extended|Mozilla/5.0 (Macintosh; Intel Mac OS X 10_10_1) AppleWebKit/600.2.5 (KHTML, like Gecko) Version/8.0.2 Safari/600.2.5 (Applebot-Extended/0.1; +http://www.apple.com/go/applebot)"
-"GPTBot|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.3; +https://openai.com/gptbot"
-"OAI-SearchBot|Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36; compatible; OAI-SearchBot/1.3; +https://openai.com/searchbot"
+"DuckAssistBot|DuckAssistBot/1.1 (https://duckduckgo.com/duckassistbot)"
+
+# ── Google AI & agents ───────────────────────────────────────────────
+"Google-CloudVertexBot|Google-CloudVertexBot"
+"Google-Agent|Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent) Chrome/152.0.0.0 Safari/537.36"
+"Google-GeminiNotebook|Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36 (compatible; Google-GeminiNotebook; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-gemininotebook)"
+
+# ── OpenAI ───────────────────────────────────────────────────────────
+"GPTBot|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.4; +https://openai.com/gptbot"
+"OAI-SearchBot|Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36; compatible; OAI-SearchBot/1.4; +https://openai.com/searchbot"
 "ChatGPT-User|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot"
+"OAI-AdsBot|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OAI-AdsBot/1.0; +https://openai.com/adsbot"
+
+# ── Anthropic ────────────────────────────────────────────────────────
 "ClaudeBot|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"
 "Claude-User|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +claudebot@anthropic.com)"
-"anthropic-ai|Mozilla/5.0 (compatible; anthropic-ai/1.0; +https://claudebot.anthropic.com)"
-"claude-web|Mozilla/5.0 (compatible; claude-web/1.0; +https://claudebot.anthropic.com)"
-"PerplexityBot|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://docs.perplexity.ai/docs/perplexity-bot)"
-"Perplexity-User|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Perplexity-User/1.0; +https://docs.perplexity.ai/docs/perplexity-bot)"
-"MistralAI-User|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; MistralAI-User/1.0; +https://docs.mistral.ai/robots)"
+"Claude-SearchBot|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-SearchBot/1.0; +claudebot@anthropic.com)"
+
+# ── Perplexity ───────────────────────────────────────────────────────
+"PerplexityBot|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)"
+"Perplexity-User|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)"
+
+# ── Mistral ──────────────────────────────────────────────────────────
+"MistralAI-Training|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; MistralAI-Training/1.0; +https://docs.mistral.ai/robots)"
 "MistralAI-Index|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; MistralAI-Index/1.0; +https://docs.mistral.ai/robots)"
-"Meta-ExternalAgent|Mozilla/5.0 (compatible; Meta-ExternalAgent/1.0; +https://developers.facebook.com/docs/sharing/webmasters/crawler)"
-"Meta-ExternalFetcher|Mozilla/5.0 (compatible; Meta-ExternalFetcher/1.0; +https://developers.facebook.com/docs/sharing/webmasters/crawler)"
+"MistralAI-User|Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; MistralAI-User/1.0; +https://docs.mistral.ai/robots)"
+
+# ── Meta ─────────────────────────────────────────────────────────────
+"meta-externalagent|meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"
+"meta-externalfetcher|meta-externalfetcher/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"
+"meta-webindexer|meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"
+"meta-externalads|meta-externalads/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"
+"facebookexternalhit|facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
+
+# ── Other AI crawlers ────────────────────────────────────────────────
 "Amazonbot|Mozilla/5.0 (Macintosh; Intel Mac OS X 10_10_1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/44.0.2403.157 Safari/537.36 Amazonbot/0.1 (Amazonbot; +https://developer.amazon.com/support/amazonbot)"
-"Bytespider|Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko; compatible; Bytespider; spider-feedback@bytedance.com) Chrome/84.0.0.0 Mobile Safari/537.36"
 "CCBot|CCBot/2.0 (https://commoncrawl.org/faq/)"
-"DuckAssistBot|DuckAssistBot/1.1 (https://duckduckgo.com/duckassistbot)"
 "YouBot|Mozilla/5.0 (compatible; YouBot/1.0; +https://about.you.com/youbot)"
 "Diffbot|Mozilla/5.0 (compatible; Diffbot/1.0; +https://diffbot.com)"
-"cohere-ai|Mozilla/5.0 (compatible; cohere-ai; +https://cohere.com/crawler)"
-"ChatGLM Spider|Mozilla/5.0 (compatible; ChatGLM Spider/1.0; +https://zhipu.ai)"
-"omgili|Mozilla/5.0 (compatible; omgili/0.5; +http://omgili.com/inc/crawler.html)"
 "ImagesiftBot|Mozilla/5.0 (compatible; ImagesiftBot; +imagesift.com)"
-"Timpibot|Mozilla/5.0 (compatible; Timpibot/0.9; +https://timpi.io)"
+# No vendor documentation exists for the two below; strings are
+# empirically attested from server logs rather than published.
+"Bytespider|Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko; compatible; Bytespider; spider-feedback@bytedance.com) Chrome/84.0.0.0 Mobile Safari/537.36"
+"cohere-training-data-crawler|cohere-training-data-crawler (+crawler@cohere.ai)"
 )
 
 BOT_COUNT=${#BOTS[@]}
 
 echo ""
 echo "════════════════════════════════════════════════════════════════"
-echo "  Bot Block Checker v3.3 — $BOT_COUNT bots"
+echo "  Bot Block Checker v3.4 — $BOT_COUNT bots + ${#ROBOTS_ONLY[@]} robots.txt tokens"
 echo "  Target: $URL"
 echo "  Date:   $(date '+%Y-%m-%d %H:%M:%S %Z')"
 MYIP=$(curl -s --max-time 8 ifconfig.me 2>/dev/null)
@@ -76,22 +126,70 @@ echo ""
 DOMAIN=$(echo "$URL" | sed 's|^\(https\?://[^/]*\).*|\1|')
 
 # ─────────────────────────────────────────────────────────────────────
+# Built from the arrays above so the stage 1 pattern can never drift out
+# of sync with the bots actually tested.
+ROBOTS_PATTERN=$(
+  { for E in "${BOTS[@]}";        do echo "${E%%|*}"; done
+    for E in "${ROBOTS_ONLY[@]}"; do echo "${E%%|*}"; done
+  } | grep -v '^Chrome Desktop$' \
+    | sed -E 's/ (Desktop|Mobile)$//' \
+    | sort -u | paste -sd'|' -
+)
+
 echo "[1/5] Checking robots.txt..."
 echo ""
 
-ROBOTS_STATUS=$(curl -sL -o "$TMPDIR/robots.txt" -w "%{http_code}" --max-time 10 \
-  -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" \
-  "$DOMAIN/robots.txt")
+ROBOTS_RESULT=$(curl -sL -o "$TMPDIR/robots.txt" -w "%{http_code} %{url_effective}" \
+  --max-time 10 -A "$CHROME_UA" "$DOMAIN/robots.txt")
+ROBOTS_STATUS="${ROBOTS_RESULT%% *}"
+ROBOTS_FINAL="${ROBOTS_RESULT##* }"
 
+# A 200 is not enough. Sites routinely redirect /robots.txt to the
+# homepage, which curl -L follows and reports as 200 — the body is then
+# HTML, the rule grep finds nothing, and the run silently claims the site
+# declares no AI policy. Verify we actually landed on a robots.txt.
+ROBOTS_OK=0
+ROBOTS_WHY=""
 if [ "$ROBOTS_STATUS" = "200" ]; then
+  case "$ROBOTS_FINAL" in
+    */robots.txt|*/robots.txt\?*) ROBOTS_OK=1 ;;
+    *) ROBOTS_WHY="redirected to $ROBOTS_FINAL" ;;
+  esac
+  if [ "$ROBOTS_OK" = "1" ] \
+     && head -c 1024 "$TMPDIR/robots.txt" | grep -qiE "<!doctype html|<html[ >]"; then
+    ROBOTS_OK=0
+    ROBOTS_WHY="served an HTML page, not a robots.txt file"
+  fi
+fi
+
+if [ "$ROBOTS_OK" = "1" ]; then
   echo "  robots.txt found (HTTP $ROBOTS_STATUS)"
-  AI_RULES=$(grep -iE "GPTBot|OAI-SearchBot|ClaudeBot|Claude-User|claude-web|anthropic-ai|ChatGPT|Bytespider|CCBot|Google-Extended|GoogleOther|Google-CloudVertexBot|GoogleAgent-Mariner|PerplexityBot|Perplexity-User|Applebot-Extended|Amazonbot|Meta-External|Anthropic|DuckAssistBot|YouBot|Diffbot|cohere|ImagesiftBot|Timpibot|MistralAI|ChatGLM|omgili" "$TMPDIR/robots.txt")
+  AI_RULES=$(grep -iE "$ROBOTS_PATTERN" "$TMPDIR/robots.txt")
   if [ -n "$AI_RULES" ]; then
     echo "  AI bot rules found:"
     echo "$AI_RULES" | while IFS= read -r line; do echo "    $line"; done
   else
     echo "  No AI-specific bot rules in robots.txt"
   fi
+
+  CTRL_OUT=""
+  for E in "${ROBOTS_ONLY[@]}"; do
+    CNAME="${E%%|*}"
+    CDESC="${E#*|}"
+    if grep -qiE "^[[:space:]]*user-agent:[[:space:]]*${CNAME}[[:space:]]*$" "$TMPDIR/robots.txt"; then
+      CTRL_OUT="${CTRL_OUT}    ${CNAME} — ${CDESC}"$'\n'
+    fi
+  done
+  if [ -n "$CTRL_OUT" ]; then
+    echo ""
+    echo "  Control tokens present (robots.txt only — never send a request):"
+    printf "%s" "$CTRL_OUT"
+  fi
+elif [ "$ROBOTS_STATUS" = "200" ]; then
+  echo "  ⚠️  NO USABLE robots.txt — HTTP 200, but it $ROBOTS_WHY."
+  echo "      Crawlers treat this as a site with no robots.txt rules at all."
+  echo "      Worth confirming by hand before you act on it:"
+  echo "        curl -sIL $DOMAIN/robots.txt"
 else
   echo "  robots.txt returned HTTP $ROBOTS_STATUS"
 fi
@@ -102,7 +200,7 @@ echo "[2/5] Resolving redirects..."
 echo ""
 
 REDIR=$(curl -sL -o /dev/null -w "%{num_redirects} %{url_effective}" --max-time 15 \
-  -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" \
+  -A "$CHROME_UA" \
   -H "Accept: $ACCEPT_HDR" -H "Accept-Language: $ACCEPT_LANG" \
   "$URL" 2>/dev/null)
 NUM_REDIRECTS="${REDIR%% *}"
@@ -125,8 +223,8 @@ BASELINE_SIZE=0
 BASELINE_OK=0
 RETRY_QUEUE=""
 
-printf "  %-22s  %-6s  %9s  %s\n" "BOT" "HTTP" "SIZE" "STATUS"
-printf "  %-22s  %-6s  %9s  %s\n" "──────────────────────" "──────" "─────────" "──────────────────────────────"
+printf "  %-28s  %-6s  %9s  %s\n" "BOT" "HTTP" "SIZE" "STATUS"
+printf "  %-28s  %-6s  %9s  %s\n" "────────────────────────────" "──────" "─────────" "──────────────────────────────"
 
 for ENTRY in "${BOTS[@]}"; do
   BOT_NAME="${ENTRY%%|*}"
@@ -156,7 +254,7 @@ for ENTRY in "${BOTS[@]}"; do
     FLAG="⚠️  CF CHALLENGE PAGE"
   elif grep -qiE "access denied|bot detected|please verify you are human|captcha" "$OUTFILE" 2>/dev/null; then
     FLAG="⚠️  CAPTCHA / ACCESS DENIED"
-  elif [ -f "$HDRFILE" ] && grep -qi "x-robots-tag.*noindex" "$HDRFILE" 2>/dev/null; then
+  elif [ -f "$HDRFILE" ] && final_headers "$HDRFILE" | grep -qi "x-robots-tag.*noindex"; then
     FLAG="⚠️  X-ROBOTS-TAG: NOINDEX"
   elif [ "$SIZE" -lt 500 ]; then
     FLAG="⚠️  TINY BODY"
@@ -189,7 +287,7 @@ for ENTRY in "${BOTS[@]}"; do
     esac
   fi
 
-  printf "  %-22s  %-6s  %8sb  %s\n" "$BOT_NAME" "$CODE" "$SIZE" "$FLAG"
+  printf "  %-28s  %-6s  %8sb  %s\n" "$BOT_NAME" "$CODE" "$SIZE" "$FLAG"
   sleep 1
 done
 
@@ -206,14 +304,24 @@ if [ "$BASELINE_OK" -eq 0 ]; then
 fi
 
 # ─────────────────────────────────────────────────────────────────────
+# A fixed sleep cannot clear every rate limiter: nginx recovers in under a
+# second, Cloudflare commonly uses 10s or 60s windows, AWS WAF a 5-minute
+# one. So the cool-down is kept short and the verdict comes from a control
+# instead. Each 429'd bot is retested alongside a Chrome request from the
+# same IP seconds apart, so the only variable is the User-Agent:
+#   Chrome also fails  -> the IP is throttled, the bot result proves nothing
+#   Chrome returns 200 -> the block is UA-based, conclusively
+COOLDOWN="${BBC_COOLDOWN:-10}"
+
 if [ -n "$RETRY_QUEUE" ]; then
-  echo "[4/5] Retesting 429 bots in isolation (15s cool-down each)..."
+  echo "[4/5] Retesting 429 bots against a live Chrome control (${COOLDOWN}s cool-down)..."
   echo ""
-  echo "  Waiting 15s before first retest..."
-  sleep 15
+  echo "  Waiting ${COOLDOWN}s before first retest..."
+  sleep "$COOLDOWN"
 
   OLDIFS="$IFS"
   IFS='|'
+  FIRST=1
   for RNAME in $RETRY_QUEUE; do
     [ -z "$RNAME" ] && continue
     RUA=""
@@ -226,9 +334,18 @@ if [ -n "$RETRY_QUEUE" ]; then
     done
     [ -z "$RUA" ] && continue
 
+    # Space out retests, but never sleep after the last one.
+    [ "$FIRST" = "0" ] && sleep "$COOLDOWN"
+    FIRST=0
+
     SAFENAME=$(echo "$RNAME" | tr ' /' '_-')
     OUTFILE="$TMPDIR/${SAFENAME}_retry.html"
     HDRFILE="${OUTFILE}.headers"
+
+    # Control first: Chrome from this IP, in this window.
+    CTRL_CODE=$(curl -sL -o /dev/null -w "%{http_code}" \
+      -A "$CHROME_UA" -H "Accept: $ACCEPT_HDR" -H "Accept-Language: $ACCEPT_LANG" \
+      --max-time 15 "$URL" 2>/dev/null)
 
     RESULT=$(curl -sL -D "$HDRFILE" -o "$OUTFILE" -w "%{http_code} %{size_download}" \
       -A "$RUA" -H "Accept: $ACCEPT_HDR" -H "Accept-Language: $ACCEPT_LANG" \
@@ -238,32 +355,40 @@ if [ -n "$RETRY_QUEUE" ]; then
     case "$SIZE" in *[!0-9]*) SIZE=0 ;; esac
 
     FLAG=""
-    if [ "$CODE" = "429" ]; then
-      FLAG="❌ BLOCKED (429 confirmed — real block, not rate limiting)"
+    if echo "$CTRL_CODE" | grep -qvE "^2"; then
+      # The control failed too — nothing about this bot can be concluded.
+      FLAG="⏳ THROTTLED — Chrome also got $CTRL_CODE; your IP is limited, re-run later"
+    elif [ "$CODE" = "429" ]; then
+      FLAG="❌ BLOCKED — still 429 while Chrome got $CTRL_CODE"
     elif [ "$CODE" = "403" ]; then
-      FLAG="❌ BLOCKED (403 on retest)"
+      FLAG="❌ BLOCKED — 403 while Chrome got $CTRL_CODE"
     elif [ "$CODE" = "000" ]; then
       FLAG="❌ CONNECTION FAILED on retest"
     elif echo "$CODE" | grep -qvE "^2"; then
-      FLAG="❌ HTTP $CODE on retest"
+      FLAG="❌ HTTP $CODE while Chrome got $CTRL_CODE"
     elif grep -qiE "just a moment|cf-challenge|cf-turnstile|attention required" "$OUTFILE" 2>/dev/null; then
       FLAG="⚠️  CF CHALLENGE PAGE on retest"
+    elif grep -qiE "access denied|bot detected|please verify you are human|captcha" "$OUTFILE" 2>/dev/null; then
+      FLAG="⚠️  CAPTCHA / ACCESS DENIED on retest"
+    elif [ -f "$HDRFILE" ] && final_headers "$HDRFILE" | grep -qi "x-robots-tag.*noindex"; then
+      FLAG="⚠️  X-ROBOTS-TAG: NOINDEX on retest"
+    elif [ "$SIZE" -lt 500 ]; then
+      FLAG="⚠️  TINY BODY on retest"
     elif [ "$BASELINE_OK" -eq 1 ] && [ "$SIZE" -gt 0 ]; then
       DIFF=$(( (SIZE - BASELINE_SIZE) * 100 / BASELINE_SIZE ))
       ABS=${DIFF#-}
       if [ "$ABS" -lt 10 ]; then
-        FLAG="✅ PASSED on retest (was rate limited, not blocked)"
+        FLAG="✅ PASSED — was rate limiting, not a block"
       elif [ "$ABS" -lt 50 ]; then
         FLAG="⚠️  PASSED but different content (${DIFF}%)"
       else
-        FLAG="❌ PASSED but very different content (${DIFF}%)"
+        FLAG="⚠️  PASSED but very different content (${DIFF}%)"
       fi
     else
       FLAG="✅ PASSED on retest — HTTP $CODE ${SIZE}b"
     fi
 
-    printf "  %-22s  %-6s  %8sb  %s\n" "$RNAME" "$CODE" "$SIZE" "$FLAG"
-    sleep 15
+    printf "  %-28s  %-6s  %8sb  %s\n" "$RNAME" "$CODE" "$SIZE" "$FLAG"
   done
   IFS="$OLDIFS"
   echo ""
@@ -276,10 +401,7 @@ fi
 echo "[5/5] Server info"
 HDRFILE="$TMPDIR/Chrome_Desktop.html.headers"
 if [ -f "$HDRFILE" ]; then
-  # With -L the header file contains every redirect hop. Keep only the
-  # final response's header block so hops aren't reported as duplicates.
-  tr -d '\r' < "$HDRFILE" \
-    | awk '/^HTTP\//{buf=""} {buf = buf $0 "\n"} END{printf "%s", buf}' \
+  final_headers "$HDRFILE" \
     | grep -iE "^server:|^x-powered-by:|^cf-ray:|^x-cache|^x-cdn" \
     | while IFS= read -r line; do echo "  $line"; done
 fi

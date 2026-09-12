@@ -2,18 +2,19 @@
 
 A single-file bash script that tests whether a website is blocking search engine crawlers and AI bots at the **CDN or WAF level**, the kind of blocking that never shows up in `robots.txt` and that you can't see from a normal browser.
 
-It requests the same URL 36 times with 36 different `User-Agent` strings, then compares every response against a real Chrome request. Anything that comes back with a different status code, a challenge page, a captcha, a `noindex` header, or a suspiciously different page size gets flagged.
+It requests the same URL 38 times with 38 different `User-Agent` strings, then compares every response against a real Chrome request. Anything that comes back with a different status code, a challenge page, a captcha, a `noindex` header, or a suspiciously different page size gets flagged.
 
 ```
-  BOT                     HTTP         SIZE  STATUS
-  ──────────────────────  ──────  ─────────  ──────────────────────────────
-  Chrome Desktop          200        84213b  ✅ OK (baseline)
-  Googlebot Desktop       200        84213b  ✅ OK (same as Chrome)
-  GPTBot                  403            9b  ❌ BLOCKED (403 Forbidden)
-  ClaudeBot               200          670b  ⚠️  CF CHALLENGE PAGE
-  PerplexityBot           429           17b  ⏳ 429 — queued for retest
-  Bytespider              200           15b  ⚠️  TINY BODY
-  CCBot                   200         2746b  ❌ VERY DIFFERENT (-96%)
+  BOT                           HTTP         SIZE  STATUS
+  ────────────────────────────  ──────  ─────────  ──────────────────────────────
+  Chrome Desktop                200        84213b  ✅ OK (baseline)
+  Googlebot Desktop             200        84213b  ✅ OK (same as Chrome)
+  GPTBot                        403            9b  ❌ BLOCKED (403 Forbidden)
+  ClaudeBot                     200          670b  ⚠️  CF CHALLENGE PAGE
+  Claude-SearchBot              200        84213b  ✅ OK (same as Chrome)
+  PerplexityBot                 429           17b  ⏳ 429 — queued for retest
+  Bytespider                    200           15b  ⚠️  TINY BODY
+  CCBot                         200         2746b  ❌ VERY DIFFERENT (-96%)
 ```
 
 ## Why this exists
@@ -41,7 +42,7 @@ This is a bash script, so **PowerShell and Command Prompt cannot run it.** Power
 - **Git Bash.** If Git for Windows is installed, hit Start and open Git Bash. It's a real bash shell with curl bundled, so both commands run as written. Available from [git-scm.com](https://git-scm.com/download/win).
 - **WSL.** Run `wsl --install` in an Administrator PowerShell, reboot, then open Ubuntu and run the commands there.
 
-A full run takes about 45 seconds. If any bot returns `429`, add 15 seconds per retested bot.
+A full run takes about 50 seconds. If any bot returns `429`, add 15 seconds per retested bot.
 
 To save the output instead of losing it in scrollback:
 
@@ -78,7 +79,7 @@ The clearest finding is **❌ local / ❌ cloud**. Two unrelated IPs, the same U
 
 Cloud Shell is a **control**, not a crawler simulation. Its job is to change the IP while holding the User-Agent constant, so you can separate "blocked because of my User-Agent" from "blocked because of my IP." That is all it does, and it's worth being clear about the limit.
 
-**Real crawlers do not come from generic cloud ranges.** Googlebot crawls from [Google's own published IP ranges](https://developers.google.com/search/docs/crawling-indexing/verifying-googlebot), not from Google Cloud customer ranges like Cloud Shell's. OpenAI publishes ranges for GPTBot and its other agents, and several other operators do the same. CDNs commonly allowlist those specific ranges through verified-bot features while blocking generic VPS and datacenter traffic outright.
+**Real crawlers do not come from generic cloud ranges.** Googlebot crawls from [Google's own published IP ranges](https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests), not from Google Cloud customer ranges like Cloud Shell's. OpenAI publishes ranges for GPTBot and its other agents, and several other operators do the same. CDNs commonly allowlist those specific ranges through verified-bot features while blocking generic VPS and datacenter traffic outright.
 
 So a site can block Cloud Shell and still serve real Googlebot without any problem, and that is a normal, defensible configuration rather than a misconfiguration.
 
@@ -88,13 +89,18 @@ That makes **✅ local / ❌ cloud** genuinely ambiguous. It tells you the site 
 
 The script runs in five stages.
 
-**`[1/5] robots.txt`** fetches `robots.txt` and greps it for rules mentioning any of the 36 bots. This is the *declared* policy. Compare it against stages 3 and 4, which show the *enforced* policy. A bot allowed in `robots.txt` but returning 403 means someone added a CDN rule that nobody wrote down.
+**`[1/5] robots.txt`** fetches `robots.txt` and greps it for rules mentioning any of the 38 bots, plus the three robots.txt control tokens described below. A 200 alone isn't trusted: if the request redirected somewhere that isn't a robots.txt, or came back as HTML, the script reports that the site has no usable robots.txt rather than reading the wrong file. This is the *declared* policy. Compare it against stages 3 and 4, which show the *enforced* policy. A bot allowed in `robots.txt` but returning 403 means someone added a CDN rule that nobody wrote down.
 
 **`[2/5] Redirects`** resolves the URL first and reports the final destination. If you passed a URL that redirects, every subsequent test follows it. Check that the final URL is the page you actually meant to test.
 
 **`[3/5] Bot tests`** is the main table, one row per bot, 1 second apart.
 
-**`[4/5] 429 retests`** takes any bot that returned `429 Too Many Requests` and retests it alone, with 15-second cool-downs. This distinguishes a real block from the script simply having sent 36 rapid requests. **Trust the retest result over the first pass.**
+**`[4/5] 429 retests`** takes any bot that returned `429 Too Many Requests` and retests it **alongside a live Chrome control** — the same URL, from the same IP, seconds apart, with only the User-Agent differing. That comparison is what produces the verdict:
+
+- **Chrome returns 200, the bot still 429s** → the block is User-Agent based. Same IP, same second, same headers. Conclusive.
+- **Chrome also fails** → your IP is being rate-limited and the bot's result proves nothing. Wait and re-run.
+
+A cool-down still runs before each retest, but it's deliberately short (10 seconds, `BBC_COOLDOWN=30` to lengthen it) because no fixed sleep can clear every limiter: nginx recovers in under a second, Cloudflare commonly uses 10- or 60-second windows, and AWS WAF evaluates over five minutes. Waiting long enough to be sure would take minutes. The control answers the question without the wait. **Trust the retest result over the first pass.**
 
 **`[5/5] Server info`** shows `Server`, `X-Powered-By`, `CF-Ray`, and cache headers, to identify which CDN you're dealing with.
 
@@ -108,7 +114,8 @@ The script runs in five stages.
 | `⚠️ DIFFERENT (±N%)` | 10 to 50% different from Chrome. | Investigate. Could be legitimate variation, could be partial cloaking. Fetch it manually to compare. |
 | `❌ VERY DIFFERENT (±N%)` | Over 50% different. | Strong cloaking signal. The bot is being served substantially different content than a browser. |
 | `❌ BLOCKED (403 Forbidden)` | Hard block. | A WAF or CDN rule is rejecting this User-Agent. Deliberate. |
-| `❌ BLOCKED (429 confirmed)` | Still 429 after an isolated retest with cool-down. | A real block dressed up as rate limiting, not a testing artifact. |
+| `❌ BLOCKED — still 429 while Chrome got 200` | The bot 429s while a Chrome request from the same IP seconds earlier succeeded. | A real block dressed up as rate limiting. The User-Agent is the only thing that changed. |
+| `⏳ THROTTLED — Chrome also got 429` | The control failed too, so your IP is rate-limited. | Nothing can be concluded about this bot. Wait fifteen minutes and re-run. |
 | `⏳ 429 — queued for retest` | Provisional. See stage 4. | Ignore this row and read the retest result instead. |
 | `❌ CONNECTION FAILED` | Timeout or dropped connection. | Often a silent firewall drop, which is a block. Re-run to rule out a network blip. |
 | `⚠️ CF CHALLENGE PAGE` | 200 OK, but the body is a Cloudflare interstitial. | Effectively a block, since crawlers can't solve JS challenges. Worse than a 403 because it looks like success in your logs. |
@@ -131,9 +138,11 @@ The AI crawlers are less likely to be verified this way, so those rows tend to b
 
 ### 2. You rate-limited yourself
 
-Each run sends 36 requests. Two or three runs back to back against the same site and a WAF will start throttling your IP, after which everything looks blocked.
+Each run sends 38 requests. Two or three runs back to back against the same site and a WAF will start throttling your IP, after which everything looks blocked.
 
-The 429 retest in stage 4 catches most of this, but not all. If results look dramatically worse than a previous run, wait fifteen minutes and try again before believing them.
+Stage 4 now detects this directly. Any bot that 429s is retested next to a live Chrome control, and if Chrome fails too the row is marked `⏳ THROTTLED` rather than blocked — the script tells you your IP is the problem instead of blaming the bot.
+
+That only covers bots that returned 429, though. A WAF that throttles with 403s, or that degrades the whole run, still slips past. If results look dramatically worse than a previous run, wait fifteen minutes and try again before believing them.
 
 ### 3. Size comparison is a heuristic
 
@@ -160,20 +169,53 @@ To diagnose, in this order: does the Chrome baseline fail too, does it clear aft
 
 If the Chrome Desktop request itself doesn't succeed, the script prints a warning box and disables all size comparisons. Status codes and body-content checks still work, but percentage diffs are meaningless. That usually means the URL is wrong, the site is down, or **your IP is blocked outright**. Fix that before interpreting anything else in the run.
 
-## Bots tested (36)
+## Bots tested (38)
 
-**Search engines:** Googlebot Desktop, Googlebot Mobile, Googlebot-Image, Google-InspectionTool, GoogleOther, Bingbot, Applebot
+**Search engines:** Googlebot Desktop, Googlebot Mobile, Googlebot-Image, Googlebot-Video, Google-InspectionTool, GoogleOther, GoogleOther-Image, Bingbot, Applebot, DuckAssistBot
 
-**AI training and retrieval:** GPTBot, OAI-SearchBot, ChatGPT-User, ClaudeBot, Claude-User, anthropic-ai, claude-web, Google-Extended, Google-CloudVertexBot, GoogleAgent-Mariner, Applebot-Extended, PerplexityBot, Perplexity-User, MistralAI-User, MistralAI-Index, Meta-ExternalAgent, Meta-ExternalFetcher, Amazonbot, Bytespider, CCBot, DuckAssistBot, YouBot, Diffbot, cohere-ai, ChatGLM Spider, omgili, ImagesiftBot, Timpibot
+**Google AI and agents:** Google-CloudVertexBot, Google-Agent, Google-GeminiNotebook
+
+**OpenAI:** GPTBot, OAI-SearchBot, ChatGPT-User, OAI-AdsBot
+
+**Anthropic:** ClaudeBot, Claude-User, Claude-SearchBot
+
+**Perplexity:** PerplexityBot, Perplexity-User
+
+**Mistral:** MistralAI-Training, MistralAI-Index, MistralAI-User
+
+**Meta:** meta-externalagent, meta-externalfetcher, meta-webindexer, meta-externalads, facebookexternalhit
+
+**Other AI crawlers:** Amazonbot, Bytespider, CCBot, cohere-training-data-crawler, YouBot, Diffbot, ImagesiftBot
 
 **Control:** Chrome Desktop, the baseline every other row is compared against
 
-Note the distinction between the *training* crawlers (GPTBot, ClaudeBot, Google-Extended) and the *live retrieval* agents (ChatGPT-User, Claude-User, Perplexity-User). Blocking the first group keeps you out of training data. Blocking the second keeps you out of live AI answers, which is usually not what people intend.
+Note the distinction between the *training* crawlers (GPTBot, ClaudeBot, MistralAI-Training) and the *live retrieval* agents (ChatGPT-User, Claude-User, Perplexity-User). Blocking the first group keeps you out of training data. Blocking the second keeps you out of live AI answers, which is usually not what people intend. `OAI-SearchBot` and `Claude-SearchBot` sit in between: they build the indexes those answers are drawn from.
+
+### Checked in robots.txt, never requested (3)
+
+`Google-Extended`, `Applebot-Extended` and `Googlebot-News` are **robots.txt control tokens, not crawlers.** They never issue an HTTP request and never appear in your access logs. Their operators say so plainly: Google-Extended "doesn't have a separate HTTP request user agent string," and "Applebot-Extended does not crawl webpages."
+
+Sending them as a User-Agent would test a string nobody sends, so the script greps for them in stage 1 and keeps them out of the table:
+
+```
+  Control tokens present (robots.txt only — never send a request):
+    Google-Extended — controls Gemini / Vertex AI training
+```
+
+They still matter, and that's why they're here. `Google-Extended` is how you opt out of Gemini and Vertex AI training; `Applebot-Extended` is the same for Apple Intelligence. A `Disallow` under either is frequently the entire reason a site isn't in AI answers.
+
+### Why some bots you've heard of aren't here
+
+A bot gets a row only if its operator publishes a User-Agent string. That rules out several well-known names. Brave states that its crawler "does not advertise a differentiated user agent." DeepSeek publishes no crawler identifier at all, so its requests are indistinguishable from browser traffic in your logs. Kagi, Exa, Firecrawl, Tavily and AI2 document robots.txt tokens without documenting what they actually send.
+
+Testing an invented string proves nothing, so those are left out rather than guessed at.
+
+Two entries bend the rule and are marked as such in the script: `Bytespider` and `cohere-training-data-crawler` have no vendor documentation, but their strings are stable and well attested in server logs.
 
 ## Good practice
 
 - **Test more than the homepage.** Blocking rules are often path-specific. A blog post or product page can behave completely differently from `/`.
-- **Don't hammer sites you don't own.** 36 requests is polite. Repeated runs against someone else's site may get your IP rate-limited, which then produces the false positives described above.
+- **Don't hammer sites you don't own.** 38 requests is polite. Repeated runs against someone else's site may get your IP rate-limited, which then produces the false positives described above.
 - **Save both runs.** Pipe each through `tee` and compare the files rather than trying to hold two tables in your head.
 
 ## Troubleshooting
@@ -191,6 +233,30 @@ Note the distinction between the *training* crawlers (GPTBot, ClaudeBot, Google-
 **`The token '&&' is not a valid statement separator`,** or **`'./bot-block-checker.sh' is not recognized`.** You're in PowerShell. See the Windows section above.
 
 ## Version history
+
+**v3.4**
+
+- **429 retests now use a live Chrome control.** A retested bot is compared against a Chrome request from the same IP seconds apart, so a persistent 429 is reported as a User-Agent block only when Chrome succeeded in the same window. When the control fails too, the row reads `⏳ THROTTLED` instead — a verdict the script previously could not produce, and the exact false positive the "you rate-limited yourself" section warned about by hand.
+- **Cool-down shortened to 10 seconds and made configurable** via `BBC_COOLDOWN`. No fixed sleep clears every rate limiter, so the wait no longer carries the verdict — the control does. The trailing `sleep` after the final retest is gone, which was pure dead time.
+- **The retest now runs the same checks as the main table.** It was missing the captcha, `X-Robots-Tag` and tiny-body checks, so a bot that returned a 17-byte body on retest was reported as having passed.
+- **Fixed: `X-Robots-Tag: noindex` was read from redirect hops.** With `curl -L`, every hop's headers land in the same file, so a `noindex` on an intermediate 301 was attributed to the page that was actually served. On a redirecting URL this flagged every row — including the Chrome baseline, which then disabled all size comparisons and printed the "your IP may be blocked" warning for a header that wasn't on the page. Header checks now read only the final response.
+- **Fixed: a redirecting `robots.txt` was reported as found.** Sites routinely redirect `/robots.txt` to the homepage; `curl -L` follows it and returns HTTP 200, so the script reported "robots.txt found" and then grepped HTML for bot rules, silently concluding the site declared no AI policy. The script now verifies it landed on an actual robots.txt and says so plainly when it didn't:
+
+  ```
+  ⚠️  NO USABLE robots.txt — HTTP 200, but it redirected to https://example.com/.
+      Crawlers treat this as a site with no robots.txt rules at all.
+      Worth confirming by hand before you act on it:
+        curl -sIL https://example.com/robots.txt
+  ```
+
+- Rebuilt the bot list against operator documentation (September 2026). 38 bots, up from 36.
+- Split out robots.txt control tokens. `Google-Extended`, `Applebot-Extended` and `Googlebot-News` never issue an HTTP request, so testing them as User-Agents was meaningless — three rows that could never mean anything. They are now checked in stage 1 only.
+- Removed `anthropic-ai` and `claude-web`, both deprecated and ineffective against current Claude traffic. Removed `omgili`, `Timpibot`, `ChatGLM Spider` and `cohere-ai`.
+- Renamed `GoogleAgent-Mariner` to `Google-Agent`, which replaced it.
+- Added `Claude-SearchBot`, `OAI-AdsBot`, `MistralAI-Training`, `meta-webindexer`, `meta-externalads`, `facebookexternalhit`, `Google-Agent`, `Google-GeminiNotebook`, `Googlebot-Video`, `GoogleOther-Image` and `cohere-training-data-crawler`.
+- Corrected stale strings: GPTBot and OAI-SearchBot to `/1.4`, both Perplexity URLs, and Meta's agents to their actual lowercase form. Googlebot Desktop and GoogleOther now use Google's primary documented strings rather than the rare variants.
+- The Chrome baseline is a single `CHROME_UA` constant at Chrome 152, used in all three places it was previously hardcoded, and overridable with `BBC_CHROME_UA=...` for anyone who needs a different control.
+- Stage 1's robots.txt pattern is generated from the bot list rather than hand-maintained, so it can no longer drift out of sync with what the script actually tests.
 
 **v3.3**
 
