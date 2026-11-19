@@ -74,7 +74,7 @@ So run it from two places:
 ./bot-block-checker.sh https://www.example.com/
 ```
 
-**2. Google Cloud Shell** (datacenter IP, what a crawler usually looks like). Free, needs no setup, and gives you a clean datacenter IP. Open [shell.cloud.google.com](https://shell.cloud.google.com) and paste the same two commands.
+**2. Google Cloud Shell** (datacenter IP, closer to how a crawler arrives). Free, needs no setup, and gives you a clean datacenter IP. Open [shell.cloud.google.com](https://shell.cloud.google.com) and paste the same two commands.
 
 Then compare:
 
@@ -95,7 +95,7 @@ Cloud Shell is a **control**, not a crawler simulation. Its job is to change the
 
 So a site can block Cloud Shell and still serve real Googlebot without any problem, and that is a normal, defensible configuration rather than a misconfiguration.
 
-That makes **✅ local / ❌ cloud** genuinely ambiguous. It tells you the site treats datacenter traffic differently. Whether that reaches real crawlers depends on whether the site allowlists verified bots, which this script cannot see. It's worth checking against your server logs or Search Console, but on its own it is not evidence that crawlers are blocked.
+That makes **✅ local / ❌ cloud** genuinely ambiguous. It tells you the site treats datacenter traffic differently. Whether that reaches real crawlers depends on whether the site allowlists verified bots, which this script cannot see. It's worth checking against your CDN's security logs (on Cloudflare, Security Events), your server logs or Search Console, but on its own it is not evidence that crawlers are blocked.
 
 ## Reading the output
 
@@ -177,9 +177,9 @@ This script produces leads, not verdicts. Four things can make a site look like 
 
 The script sends a *claimed* User-Agent string. Real Googlebot also passes a reverse-DNS check, so a site doing proper bot verification will correctly block this script's fake "Googlebot" while happily serving the real one.
 
-**This is correct behavior on their part.** A `❌ BLOCKED` row for Googlebot, Bingbot or Applebot is a reason to investigate, not a confirmed finding. Check Google Search Console's URL Inspection tool, or your server logs for verified crawler hits, before concluding anything.
+**This is correct behavior on their part.** A `❌ BLOCKED` row for Googlebot, Bingbot or Applebot is a reason to investigate, not a confirmed finding. Check Google Search Console's URL Inspection tool, your CDN's security logs (on Cloudflare, Security Events), or your server logs for verified crawler hits before concluding anything.
 
-The AI crawlers are less likely to be verified this way, so those rows tend to be more reliable.
+AI crawlers are increasingly verified the same way: several operators, including OpenAI and Perplexity, publish their IP ranges, and CDNs like Cloudflare check them as verified bots. Treat a blocked AI crawler row the same way, and confirm it before concluding anything.
 
 ### 2. You rate-limited yourself
 
